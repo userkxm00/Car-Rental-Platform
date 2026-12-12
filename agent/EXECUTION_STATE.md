@@ -5,18 +5,18 @@ This file is the persistent checkpoint for autonomous implementation.
 ## Status
 
 - Overall: `IN_PROGRESS`
-- Current phase: `PHASE-09` (Payments & Billing)
-- Current workstream: `09-D Provider Boundary` (manual-first R1; online providers optional/R2, isolated adapters per docs/43) — recon next
-- Current task: `09-D01` — spec/deps analysis before first edit
-- Last completed task: `09-C05` (approval boundary) — 09-C closed
-- Last completed workstream: `09-A Rental Payments` + `09-B Financial Ledger / Invoices` + `09-C Refunds / Financial Adjustments` (refund lifecycle · cancellation outcome · adjustments · approval boundary · deposit settlement)
+- Current phase: `PHASE-09` (Payments & Billing) — CLOSED at 09-D06
+- Current workstream: `PHASE-10 Inspection & Damage` (WBS 10-A Inspection Engine [R1]) — recon next
+- Current task: `10-A01` — spec/deps analysis before first edit
+- Last completed task: `09-D06` (phase gate) — PHASE-09 fully closed
+- Last completed workstream: `09-A Rental Payments` + `09-B Financial Ledger / Invoices` + `09-C Refunds / Financial Adjustments` + `09-D Provider Boundary` (manual-first R1 · webhook inbox · HMAC-SHA256 signature boundary · idempotent replay · disabled Chargily skeleton)
 - Current attempt: `1`
-- Last validation (09-C): unit 674/674 (54 suites); e2e refunds-adjustments 7/7 (JWKS 4174) + regression payments 8/8, billing 12/12, quotes 8/8, availability 18/18; repo typecheck 0; eslint 0 on all touched TS files; live smoke `scripts/qa-09c-refunds-smoke.cjs` 36/36 over HTTP; DBs at migration #28 with `refund_records`/`financial_adjustments` registered — 2026-12-12
-- Last known good commit: `c0f3994` (feat(09-C) refunds and financial adjustments) on `arena/01a05097-car-rental-platform` (pushed to origin)
+- Last validation (09-D): unit 686/686 (56 suites); e2e payments 8/8 + billing 12/12 + refunds-adjustments 7/7 + payment-webhooks 5/5 (JWKS 4175); repo typecheck 0; eslint clean on the 09-D fileset (41 pre-existing spec errors untouched, pre-date 09-D); live smoke `scripts/qa-09d-provider-boundary-smoke.cjs` 5/5 + `scripts/qa-09c-refunds-smoke.cjs` 36/36 over HTTP; DBs at migration #29 with `payment_provider_events` registered — 2026-12-12
+- Last known good commit: `bb58450` (feat(09-D) provider boundary) on `arena/01a05097-car-rental-platform` (pushed to origin)
 - Environment note: five sandbox resets so far (latest during 09-B: branch back to `e534d20`, node_modules/PostgreSQL/tokens wiped; origin kept `5161197`) — each recovered with the established recipe (`git fetch origin arena/…` + `git reset --mixed FETCH_HEAD` preserves the worktree, `npm install`, `local-pg start`, DB re-create + `migrate deploy`, `npm run db:generate`, config rebuild, dev-jwks + preview API restart). The Prisma CLI cannot reach binaries.prisma.sh from Node's TLS in this sandbox; migrations use the offline generator script + hand-written SQL per scripts/db-migrate-create.cjs — the canonical flow remains documented for networked machines.
 - Known debt: pre-existing eslint errors in 3 unrelated spec files committed at `490f522` (`rate-plans.service.spec.ts`, `commercial.service.spec.ts`, `bookings.service.spec.ts`); not part of the PHASE-09 delta, kept for a dedicated lint sweep. (`quotes.service.spec.ts` cleaned in `b06d122`.)
 - Blocker: none
-- Next action: PHASE-09 / 09-D recon — read the provider-boundary spec (WBS 09-D, docs/43 Algeria/Maghreb payment strategy) and decide the R1 manual-first surface closure (cash, bank-transfer reference, pay-at-agency, deposit, partial pay, staff confirmation already live) vs any remaining adapter scaffolding
+- Next action: PHASE-10 / 10-A recon — read the inspection-engine spec (WBS 10-A, docs on check-in/check-out inspection, photo evidence, damage charge linkage) and design the R1 inspection engine on the existing booking state machine + finance pipeline
 - Last updated: 2026-12-12
 
 ## Canonical execution model
