@@ -37,6 +37,9 @@ async function bootstrap(): Promise<void> {
   const logger = new StructuredLogger({ nodeEnv: process.env.NODE_ENV });
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
+    // 09-D03: keep the raw request body so payment-provider webhook
+    // signatures verify over the exact bytes the provider signed.
+    rawBody: true,
   });
   app.useLogger(logger);
 

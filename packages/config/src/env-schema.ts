@@ -117,11 +117,14 @@ const envSchemaFields = {
   SMS_PROVIDER: z.enum(PROVIDER_MODE_VALUES).default('none'),
   WHATSAPP_PROVIDER: z.enum(PROVIDER_MODE_VALUES).default('none'),
 
-  // ── Payments ───────────────────────────────────────────────────────────
+  // ── Payments — 09-D provider boundary (manual-first R1; online adapters R2+) ──
   PAYMENT_PROVIDER: z.string().min(1).default('manual'),
+  /** Future Chargily Pay adapter (09-D05): disabled until the docs/43 checklist clears. */
   CHARGILY_ENABLED: boolFromEnv.default(false),
   CHARGILY_PUBLIC_KEY: z.string().min(1).optional(),
   CHARGILY_SECRET_KEY: z.string().min(1).optional(),
+  /** Webhook HMAC secret; required before the disabled adapter may verify events. */
+  CHARGILY_WEBHOOK_SECRET: z.string().min(32).optional(),
 
   // ── Product configuration ──────────────────────────────────────────────
   DEFAULT_LOCALE: z.enum(LOCALE_VALUES).default('en'),

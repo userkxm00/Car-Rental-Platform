@@ -142,6 +142,7 @@ model Tenant {
   paymentRecords    PaymentRecord[]
   depositHolds      DepositHold[]
   ledgerTransactions LedgerTransaction[]
+  paymentProviderEvents PaymentProviderEvent[]
   invoices          Invoice[]
   refundRecords     RefundRecord[]
   financialAdjustments FinancialAdjustment[]
@@ -1050,6 +1051,13 @@ enum PaymentMethod {
 /// 09-A08: manual confirmation workflow — records enter pending and a
 /// staff member confirms the money; voiding is append-only (confirmed
 /// records are never deleted — corrections use refunds, 09-C).
+enum PaymentProviderEventStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  REJECTED
+}
+
 enum PaymentRecordStatus {
   PENDING_CONFIRMATION
   CONFIRMED
@@ -1172,6 +1180,31 @@ model LedgerTransaction {
   @@index([bookingId, createdAt])
   @@index([tenantId, createdAt])
   @@map("ledger_transactions")
+}
+
+/// 09-D02: inbound payment-provider webhook events. Append-only inbox:
+/// the row is persisted before processing so replays short-circuit on the
+/// (provider, externalEventId) uniqueness (09-D04). `tenantId` stays null
+/// until processing resolves the owning tenant; provider status is never
+/// internal financial truth (docs/43) — money moves only through the 09-A
+/// record/confirm pipeline.
+model PaymentProviderEvent {
+  id              String                     @id @default(uuid()) @db.Uuid
+  tenantId        String?                    @db.Uuid
+  provider        String
+  externalEventId String
+  eventType       String
+  payload         Json
+  signatureValid  Boolean
+  status          PaymentProviderEventStatus
+  processedAt     DateTime?
+  receivedAt      DateTime                   @default(now())
+  createdAt       DateTime                   @default(now())
+  tenant          Tenant?                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, externalEventId])
+  @@index([tenantId, createdAt])
+  @@map("payment_provider_events")
 }
 
 /// 09-B02/09-B03: the settlement invoice. Items are assembled

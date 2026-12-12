@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type {
   DepositHold,
   FinancialAdjustment,
   PaymentIntent,
+  PaymentProviderEvent,
   PaymentRecord,
   RefundRecord,
 } from '@prisma/client';
@@ -429,6 +431,52 @@ export class PaymentsRepository {
     return this.prisma.depositHold.update({
       where: { id: holdId },
       data: { status: 'FORFEITED', releasedById: actorUserId, releasedAt: at, note },
+    });
+  }
+
+  // ── 09-D02/09-D04 provider webhook inbox ─────────────────────────────────
+
+  /**
+   * Persist a verified provider event unless the (provider, externalEventId)
+   * pair already exists — the idempotency gate. Returns null on replay.
+   */
+  async insertProviderEventIfAbsent(input: {
+    provider: string;
+    externalEventId: string;
+    eventType: string;
+    payload: Prisma.InputJsonValue;
+    tenantId?: string;
+  }): Promise<PaymentProviderEvent | null> {
+    try {
+      return await this.prisma.paymentProviderEvent.create({
+        data: {
+          provider: input.provider,
+          externalEventId: input.externalEventId,
+          eventType: input.eventType,
+          payload: input.payload,
+          tenantId: input.tenantId ?? null,
+          signatureValid: true,
+          status: 'RECEIVED',
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** Mark an inbox row after dispatch (terminal processing evidence). */
+  async markProviderEventProcessed(
+    eventId: string,
+    status: 'PROCESSED' | 'IGNORED' | 'REJECTED',
+    at: Date,
+    tenantId?: string,
+  ): Promise<void> {
+    await this.prisma.paymentProviderEvent.update({
+      where: { id: eventId },
+      data: { status, processedAt: at, ...(tenantId ? { tenantId } : {}) },
     });
   }
 }
