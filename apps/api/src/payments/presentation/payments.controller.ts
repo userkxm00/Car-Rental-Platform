@@ -1,14 +1,22 @@
 import { Body, Controller, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
-import { AuthUserId, PermissionGuard, RequirePermission } from '../../authorization/guard/permission.guard';
+import {
+  AuthUserId,
+  PermissionGuard,
+  RequirePermission,
+} from '../../authorization/guard/permission.guard';
 import { Permission } from '../../authorization/permissions';
 import { AgencyScopeGuard } from '../../authorization/scope/tenant-scope';
 import { RateLimit, RateLimitGuard } from '../../security/rate-limit/rate-limit.guard';
 import { PaymentsService } from '../application/payments.service';
 import type {
+  AdjustmentInputBody,
+  AdjustmentResponse,
   DepositHoldResponse,
   PaymentRecordInputBody,
   PaymentRecordResponse,
   PaymentSummaryResponse,
+  RefundRecordInputBody,
+  RefundRecordResponse,
 } from '../domain/payment-contract';
 
 /**
@@ -88,5 +96,101 @@ export class PaymentsController {
     const note =
       body?.note === undefined || body.note === null ? null : String(body.note).trim() || null;
     return this.service.releaseDeposit(agencyId, bookingId, userId, note);
+  }
+
+  // ── 09-C refunds / adjustments — approval boundary is payment.refund (09-C05) ──
+
+  @Post('bookings/:bookingId/payments/refunds')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async recordRefund(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @AuthUserId() userId: string,
+    @Body() body: RefundRecordInputBody,
+  ): Promise<RefundRecordResponse> {
+    return this.service.recordRefund(agencyId, bookingId, userId, body ?? {});
+  }
+
+  @Post('bookings/:bookingId/payments/refunds/:refundId/confirm')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async confirmRefund(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @Param('refundId') refundId: string,
+    @AuthUserId() userId: string,
+  ): Promise<RefundRecordResponse> {
+    return this.service.confirmRefund(agencyId, bookingId, refundId, userId);
+  }
+
+  @Post('bookings/:bookingId/payments/refunds/:refundId/void')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async voidRefund(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @Param('refundId') refundId: string,
+  ): Promise<RefundRecordResponse> {
+    return this.service.voidRefund(agencyId, bookingId, refundId);
+  }
+
+  @Post('bookings/:bookingId/payments/adjustments')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async applyAdjustment(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @AuthUserId() userId: string,
+    @Body() body: AdjustmentInputBody,
+  ): Promise<AdjustmentResponse> {
+    return this.service.applyAdjustment(agencyId, bookingId, userId, body ?? {});
+  }
+
+  @Post('bookings/:bookingId/payments/adjustments/:adjustmentId/void')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async voidAdjustment(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @Param('adjustmentId') adjustmentId: string,
+    @AuthUserId() userId: string,
+  ): Promise<AdjustmentResponse> {
+    return this.service.voidAdjustment(agencyId, bookingId, adjustmentId, userId);
+  }
+
+  @Post('bookings/:bookingId/deposit/refund')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async refundDeposit(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @AuthUserId() userId: string,
+    @Body() body: { note?: string },
+  ): Promise<DepositHoldResponse> {
+    const note =
+      body?.note === undefined || body.note === null ? null : String(body.note).trim() || null;
+    return this.service.refundDeposit(agencyId, bookingId, userId, note);
+  }
+
+  @Post('bookings/:bookingId/deposit/forfeit')
+  @HttpCode(201)
+  @UseGuards(AgencyScopeGuard, PermissionGuard)
+  @RequirePermission(Permission.PAYMENT_REFUND)
+  async forfeitDeposit(
+    @Param('agencyId') agencyId: string,
+    @Param('bookingId') bookingId: string,
+    @AuthUserId() userId: string,
+    @Body() body: { note?: string },
+  ): Promise<DepositHoldResponse> {
+    const note =
+      body?.note === undefined || body.note === null ? null : String(body.note).trim() || null;
+    return this.service.forfeitDeposit(agencyId, bookingId, userId, note);
   }
 }

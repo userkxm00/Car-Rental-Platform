@@ -63,6 +63,10 @@ model User {
   ledgerTransactions LedgerTransaction[] @relation("LedgerActor")
   issuedInvoices   Invoice[]           @relation("InvoiceIssuer")
   voidedInvoices   Invoice[]           @relation("InvoiceVoider")
+  recordedRefunds  RefundRecord[]      @relation("RefundRecorder")
+  confirmedRefunds RefundRecord[]      @relation("RefundConfirmer")
+  appliedAdjustments FinancialAdjustment[] @relation("AdjustmentApplier")
+  voidedAdjustments FinancialAdjustment[] @relation("AdjustmentVoider")
 
   @@map("users")
 }
@@ -139,6 +143,8 @@ model Tenant {
   depositHolds      DepositHold[]
   ledgerTransactions LedgerTransaction[]
   invoices          Invoice[]
+  refundRecords     RefundRecord[]
+  financialAdjustments FinancialAdjustment[]
   generatedDocuments GeneratedDocument[]
 
   @@map("tenants")
@@ -581,6 +587,8 @@ model Booking {
   depositHold         DepositHold?
   ledgerTransactions  LedgerTransaction[]
   invoices            Invoice[]
+  refundRecords       RefundRecord[]
+  financialAdjustments FinancialAdjustment[]
   generatedDocuments  GeneratedDocument[]            @relation("BookingGeneratedDocument")
 
   @@unique([tenantId, bookingNumber])
@@ -1098,6 +1106,7 @@ model PaymentRecord {
   intent        PaymentIntent       @relation(fields: [intentId], references: [id], onDelete: Cascade)
   recordedBy    User?               @relation("PaymentRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
   confirmedBy   User?               @relation("PaymentConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+  refunds       RefundRecord[]
 
   @@index([intentId, createdAt])
   @@map("payment_records")
@@ -1136,6 +1145,12 @@ enum LedgerTransactionKind {
   DEPOSIT_RELEASED
   INVOICE_ISSUED
   INVOICE_VOIDED
+  REFUND_CONFIRMED
+  REFUND_VOIDED
+  DEPOSIT_REFUNDED
+  DEPOSIT_FORFEITED
+  ADJUSTMENT_APPLIED
+  ADJUSTMENT_VOIDED
 }
 
 model LedgerTransaction {
@@ -1201,6 +1216,104 @@ model InvoiceItem {
   invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
   @@map("invoice_items")
+}
+
+// ── 09-C refunds / financial adjustments ─────────────────────────────────────
+
+/// 09-C01: why money flows back to the customer. CANCELLATION / NO_SHOW
+/// outcomes are derived from booking state; the record itself stays a
+/// cited, auditable fact (docs/06).
+enum RefundReason {
+  CANCELLATION
+  OVERPAYMENT
+  GOODWILL
+  DAMAGE_DEPOSIT
+  OTHER
+}
+
+enum RefundRecordStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  VOIDED
+}
+
+/// 09-C01/09-C08: one auditable record per refund action, mirroring the
+/// 09-A manual confirmation workflow. Confirmed refunds are never
+/// deleted; the confirmed sum can never exceed confirmed payments.
+model RefundRecord {
+  id              String             @id @default(uuid()) @db.Uuid
+  tenantId        String             @db.Uuid
+  bookingId       String             @db.Uuid
+  method          PaymentMethod
+  reason          RefundReason
+  amountMinor     Int
+  reference       String?
+  note            String?
+  status          RefundRecordStatus @default(PENDING_CONFIRMATION)
+  paymentRecordId String?            @db.Uuid
+  recordedById    String?            @db.Uuid
+  confirmedById   String?            @db.Uuid
+  confirmedAt     DateTime?
+  createdAt       DateTime           @default(now())
+  tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  booking         Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  paymentRecord   PaymentRecord?     @relation(fields: [paymentRecordId], references: [id], onDelete: SetNull)
+  recordedBy      User?              @relation("RefundRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  confirmedBy     User?              @relation("RefundConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, createdAt])
+  @@index([tenantId, createdAt])
+  @@map("refund_records")
+}
+
+/// 09-C03/09-C04: a CHARGE adds money owed (damage, fuel, late return,
+/// cancellation fee…), a CREDIT reduces it (goodwill). Adjustments never
+/// rewrite the immutable price snapshot — they extend the collectible
+/// total of the payment intent (docs/06: no silent mutation of money).
+enum AdjustmentKind {
+  CHARGE
+  CREDIT
+}
+
+enum AdjustmentReason {
+  DAMAGE
+  FUEL
+  LATE_RETURN
+  CLEANING
+  CANCELLATION_FEE
+  GOODWILL
+  OTHER
+}
+
+enum AdjustmentStatus {
+  APPLIED
+  VOIDED
+}
+
+/// 09-C03/09-C04: append-only financial adjustment. APPLIED at creation
+/// under the refund.manage approval boundary; corrections void the row
+/// (the historical fact stays) instead of editing or deleting it.
+model FinancialAdjustment {
+  id          String           @id @default(uuid()) @db.Uuid
+  tenantId    String           @db.Uuid
+  bookingId   String           @db.Uuid
+  kind        AdjustmentKind
+  reason      AdjustmentReason
+  amountMinor Int
+  note        String?
+  status      AdjustmentStatus @default(APPLIED)
+  appliedById String?          @db.Uuid
+  voidedById  String?          @db.Uuid
+  voidedAt    DateTime?
+  createdAt   DateTime         @default(now())
+  tenant      Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  booking     Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  appliedBy   User?            @relation("AdjustmentApplier", fields: [appliedById], references: [id], onDelete: SetNull)
+  voidedBy    User?            @relation("AdjustmentVoider", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, createdAt])
+  @@index([tenantId, createdAt])
+  @@map("financial_adjustments")
 }
 
 enum VehicleStatus {

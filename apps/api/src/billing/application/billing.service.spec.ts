@@ -131,7 +131,11 @@ describe('BillingService', () => {
   describe('issueInvoice', () => {
     it('composes items from the immutable snapshot and returns the invoice', async () => {
       repository.findBookingFinanceContextForUser.mockResolvedValue(customerContext);
-      repository.issueInvoice.mockResolvedValue({ outcome: 'CREATED', invoice: invoiceRow(), voidedPreviousId: null });
+      repository.issueInvoice.mockResolvedValue({
+        outcome: 'CREATED',
+        invoice: invoiceRow(),
+        voidedPreviousId: null,
+      });
       const invoice = await service.issueInvoice('tenant-a', 'bk-1', 'u-staff');
 
       expect(repository.issueInvoice).toHaveBeenCalledWith(
@@ -216,13 +220,24 @@ describe('BillingService', () => {
       intent: { status: 'SETTLED', totalMinor: 45000, depositMinor: 10000 },
       records: [
         { id: 'r1', status: 'CONFIRMED', amountMinor: 45000 },
+        { id: 'r2', status: 'CONFIRMED', amountMinor: 12000 },
       ],
       hold: { id: 'h1', status: 'RELEASED', amountMinor: 10000 },
       invoices: [{ id: 'i1', status: 'ISSUED', totalMinor: 45000 }],
+      refunds: [{ id: 'f1', status: 'CONFIRMED', amountMinor: 5000 }],
+      adjustments: [
+        { id: 'a1', kind: 'CHARGE', status: 'APPLIED', amountMinor: 12000 },
+        { id: 'a2', kind: 'CHARGE', status: 'VOIDED', amountMinor: 3000 },
+      ],
       ledger: [
         { kind: 'DEPOSIT_HELD', sourceId: 'h1' },
         { kind: 'DEPOSIT_RELEASED', sourceId: 'h1' },
         { kind: 'PAYMENT_CONFIRMED', sourceId: 'r1' },
+        { kind: 'PAYMENT_CONFIRMED', sourceId: 'r2' },
+        { kind: 'REFUND_CONFIRMED', sourceId: 'f1' },
+        { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a1' },
+        { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a2' },
+        { kind: 'ADJUSTMENT_VOIDED', sourceId: 'a2' },
         { kind: 'INVOICE_ISSUED', sourceId: 'i1' },
       ],
     });
@@ -243,15 +258,20 @@ describe('BillingService', () => {
         bookingStatus: 'RETURNED',
         currency: 'DZD',
         snapshot: { totalMinor: 45000, depositMinor: 10000 },
-        intent: { status: 'SETTLED', paidMinor: 45000, outstandingMinor: 0 },
+        intent: { status: 'SETTLED', paidMinor: 57000, outstandingMinor: 0 },
         depositHold: { status: 'RELEASED', amountMinor: 10000 },
-        records: { confirmed: 1, pending: 0, voided: 0, confirmedTotalMinor: 45000 },
+        records: { confirmed: 2, pending: 0, voided: 0, confirmedTotalMinor: 57000 },
         invoices: { issued: 1, voided: 0, activeTotalMinor: 45000 },
+        adjustments: { chargesMinor: 12000, creditsMinor: 0, applied: 1 },
+        effectiveTotalMinor: 57000,
+        refunds: { confirmed: 1, pending: 0, voided: 0, confirmedTotalMinor: 5000 },
+        cancellation: null,
         reconciled: true,
       });
       expect(summary.checks).toEqual({
         snapshotPresent: true,
         intentMatchesRecords: true,
+        refundsWithinPayments: true,
         intentMatchesSnapshot: true,
         invoiceMatchesSnapshot: true,
         eventsComplete: true,
@@ -265,8 +285,7 @@ describe('BillingService', () => {
       const summary = await service.getBookingFinanceSummary('tenant-a', 'bk-1');
       expect(summary.reconciled).toBe(false);
       expect(summary.checks.eventsComplete).toBe(false);
-      expect(summary.intent?.paidMinor).toBe(45000);
+      expect(summary.intent?.paidMinor).toBe(57000);
     });
   });
-
 });

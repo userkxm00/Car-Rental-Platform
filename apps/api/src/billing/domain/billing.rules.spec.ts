@@ -95,6 +95,8 @@ describe('billing domain rules', () => {
         { id: 'i1', status: 'VOIDED', totalMinor: 45000 },
         { id: 'i2', status: 'ISSUED', totalMinor: 45000 },
       ],
+      refunds: [],
+      adjustments: [],
       ledger: [
         { kind: 'DEPOSIT_HELD', sourceId: 'h1' },
         { kind: 'DEPOSIT_RELEASED', sourceId: 'h1' },
@@ -128,6 +130,8 @@ describe('billing domain rules', () => {
         records: [],
         hold: null,
         invoices: [],
+        refunds: [],
+        adjustments: [],
         ledger: [],
       });
       expect(result.reconciled).toBe(true);
@@ -191,11 +195,89 @@ describe('billing domain rules', () => {
       expect(deriveFinanceReconciliation(source).eventsComplete).toBe(false);
     });
 
+    // ── 09-C reconciliation extensions (09-B07) ───────────────────────────────
+
+    it('treats confirmed refunds within received payments as coherent', () => {
+      const source = settledSource();
+      source.refunds = [
+        { id: 'f1', status: 'CONFIRMED', amountMinor: 5000 },
+        { id: 'f2', status: 'PENDING_CONFIRMATION', amountMinor: 7000 },
+      ];
+      source.ledger = [...source.ledger, { kind: 'REFUND_CONFIRMED', sourceId: 'f1' }];
+      const result = deriveFinanceReconciliation(source);
+      expect(result.refundedConfirmedMinor).toBe(5000);
+      expect(result.refundsWithinPayments).toBe(true);
+      expect(result.reconciled).toBe(true);
+    });
+
+    it('flags refunds that exceed the confirmed payments', () => {
+      const source = settledSource();
+      source.refunds = [{ id: 'f1', status: 'CONFIRMED', amountMinor: 60000 }];
+      source.ledger = [...source.ledger, { kind: 'REFUND_CONFIRMED', sourceId: 'f1' }];
+      const result = deriveFinanceReconciliation(source);
+      expect(result.refundsWithinPayments).toBe(false);
+      expect(result.reconciled).toBe(false);
+    });
+
+    it('flags a voided refund whose VOIDED event is missing', () => {
+      const source = settledSource();
+      source.refunds = [{ id: 'f1', status: 'VOIDED', amountMinor: 5000 }];
+      expect(deriveFinanceReconciliation(source).eventsComplete).toBe(false);
+    });
+
+    it('shifts the effective total with applied charges and still settles', () => {
+      const source = settledSource();
+      source.adjustments = [
+        { id: 'a1', kind: 'CHARGE', status: 'APPLIED', amountMinor: 12000 },
+        { id: 'a2', kind: 'CREDIT', status: 'APPLIED', amountMinor: 2000 },
+        { id: 'a3', kind: 'CHARGE', status: 'VOIDED', amountMinor: 99000 },
+      ];
+      source.ledger = [
+        ...source.ledger,
+        { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a1' },
+        { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a2' },
+        { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a3' },
+        { kind: 'ADJUSTMENT_VOIDED', sourceId: 'a3' },
+        { kind: 'PAYMENT_CONFIRMED', sourceId: 'r4' },
+      ];
+      source.records = [...source.records, { id: 'r4', status: 'CONFIRMED', amountMinor: 10000 }];
+      const result = deriveFinanceReconciliation(source);
+      expect(result.chargesMinor).toBe(12000);
+      expect(result.creditsMinor).toBe(2000);
+      expect(result.effectiveTotalMinor).toBe(55000);
+      expect(result.intentMatchesRecords).toBe(true);
+      expect(result.reconciled).toBe(true);
+    });
+
+    it('flags a partial settlement that ignores the applied charges', () => {
+      const source = settledSource();
+      source.adjustments = [{ id: 'a1', kind: 'CHARGE', status: 'APPLIED', amountMinor: 12000 }];
+      source.ledger = [...source.ledger, { kind: 'ADJUSTMENT_APPLIED', sourceId: 'a1' }];
+      const result = deriveFinanceReconciliation(source);
+      expect(result.effectiveTotalMinor).toBe(57000);
+      expect(result.intentMatchesRecords).toBe(false);
+      expect(result.reconciled).toBe(false);
+    });
+
+    it('flags an applied adjustment without its APPLIED event', () => {
+      const source = settledSource();
+      source.adjustments = [{ id: 'a1', kind: 'CREDIT', status: 'APPLIED', amountMinor: 3000 }];
+      expect(deriveFinanceReconciliation(source).eventsComplete).toBe(false);
+    });
+
+    it('reconciles a refunded deposit hold once its event exists', () => {
+      const source = settledSource();
+      source.hold = { id: 'h1', status: 'REFUNDED', amountMinor: 10000 };
+      source.ledger = source.ledger
+        .filter((row) => row.kind !== 'DEPOSIT_RELEASED')
+        .concat({ kind: 'DEPOSIT_REFUNDED', sourceId: 'h1' });
+      expect(deriveFinanceReconciliation(source).eventsComplete).toBe(true);
+    });
+
     it('never reconciles without a snapshot', () => {
       const source = settledSource();
       source.snapshot = null;
       expect(deriveFinanceReconciliation(source).reconciled).toBe(false);
     });
   });
-
 });

@@ -143,7 +143,11 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     return (res.body as { id: string }).id;
   }
 
-  async function memberToken(subject: string, tenantId: string, roles: RoleValue[]): Promise<string> {
+  async function memberToken(
+    subject: string,
+    tenantId: string,
+    roles: RoleValue[],
+  ): Promise<string> {
     const userId = await appUserId(subject);
     const existing = (await memberships.listForTenant(tenantId)).find((m) => m.userId === userId);
     if (!existing) {
@@ -303,8 +307,12 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     expect(list.find((invoice) => invoice.id === issuedInvoiceId)?.status).toBe('VOIDED');
 
     const ledger = (await getAs(bearer, ledgerUrl(bookingId)).expect(200)).body as LedgerBody[];
-    expect(ledger.some((entry) => entry.kind === 'INVOICE_VOIDED' && entry.sourceId === issuedInvoiceId)).toBe(true);
-    expect(ledger.some((entry) => entry.kind === 'INVOICE_ISSUED' && entry.sourceId === corrected.id)).toBe(true);
+    expect(
+      ledger.some((entry) => entry.kind === 'INVOICE_VOIDED' && entry.sourceId === issuedInvoiceId),
+    ).toBe(true);
+    expect(
+      ledger.some((entry) => entry.kind === 'INVOICE_ISSUED' && entry.sourceId === corrected.id),
+    ).toBe(true);
     issuedInvoiceId = corrected.id;
   });
 
@@ -317,12 +325,16 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     expect(voided.status).toBe('VOIDED');
     expect(voided.voidedAt).not.toBeNull();
 
-    const again = await errorOf(postAs(bearer, `${invoicesUrl(bookingId)}/${issuedInvoiceId}/void`));
+    const again = await errorOf(
+      postAs(bearer, `${invoicesUrl(bookingId)}/${issuedInvoiceId}/void`),
+    );
     expect(again.status).toBe(409);
     expect(again.code).toBe('BILLING_INVOICE_STATE');
 
     const ledger = (await getAs(bearer, ledgerUrl(bookingId)).expect(200)).body as LedgerBody[];
-    expect(ledger.some((entry) => entry.kind === 'INVOICE_VOIDED' && entry.sourceId === issuedInvoiceId)).toBe(true);
+    expect(
+      ledger.some((entry) => entry.kind === 'INVOICE_VOIDED' && entry.sourceId === issuedInvoiceId),
+    ).toBe(true);
   });
 
   it('refuses invoices for cancelled bookings and unknown bookings', async () => {
@@ -333,7 +345,10 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     expect(cancelled.code).toBe('BILLING_BOOKING_NOT_ELIGIBLE');
 
     const unknown = await errorOf(
-      postAs(bearer, `/api/v1/agencies/${agencyId}/bookings/00000000-0000-4000-8000-000000000000/invoices`),
+      postAs(
+        bearer,
+        `/api/v1/agencies/${agencyId}/bookings/00000000-0000-4000-8000-000000000000/invoices`,
+      ),
     );
     expect(unknown.status).toBe(404);
     expect(unknown.code).toBe('BILLING_BOOKING_NOT_FOUND');
@@ -381,8 +396,9 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
   it('serves the me-portal ledger and invoices to the booking customer only', async () => {
     const customerBearer = await token('bil-customer');
 
-    const ledger = (await getAs(customerBearer, `/api/v1/me/bookings/${bookingId}/ledger`).expect(200))
-      .body as LedgerBody[];
+    const ledger = (
+      await getAs(customerBearer, `/api/v1/me/bookings/${bookingId}/ledger`).expect(200)
+    ).body as LedgerBody[];
     expect(ledger.some((entry) => entry.kind === 'PAYMENT_CONFIRMED')).toBe(true);
 
     const invoices = (
@@ -392,9 +408,7 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     expect(invoices.every((invoice) => invoice.currency === 'DZD')).toBe(true);
 
     const intruder = await memberToken('bil-intruder', otherAgencyId, ['AGENCY_OWNER_ADMIN']);
-    const forbidden = await errorOf(
-      getAs(intruder, `/api/v1/me/bookings/${bookingId}/ledger`),
-    );
+    const forbidden = await errorOf(getAs(intruder, `/api/v1/me/bookings/${bookingId}/ledger`));
     expect(forbidden.status).toBe(404);
   });
 
@@ -432,6 +446,7 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     });
     expect(finance.checks).toEqual({
       snapshotPresent: true,
+      refundsWithinPayments: true,
       intentMatchesRecords: true,
       intentMatchesSnapshot: true,
       invoiceMatchesSnapshot: true,
@@ -440,7 +455,9 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
 
     // BILLING_READ covers the view; anonymous and cross-tenant stay shut.
     const staffBearer = await memberToken('bil-staff', agencyId, ['STAFF_AGENT']);
-    await getAs(staffBearer, `/api/v1/agencies/${agencyId}/bookings/${bookingId}/finance`).expect(200);
+    await getAs(staffBearer, `/api/v1/agencies/${agencyId}/bookings/${bookingId}/finance`).expect(
+      200,
+    );
     const anonymous = await errorOf(
       api(app).get(`/api/v1/agencies/${agencyId}/bookings/${bookingId}/finance`),
     );
@@ -476,5 +493,4 @@ describe('Billing ledger and invoices (09-B, integration)', () => {
     expect(finance.checks.eventsComplete).toBe(false);
     expect(finance.records).toMatchObject({ confirmed: 2, confirmedTotalMinor: 27000 });
   });
-
 });

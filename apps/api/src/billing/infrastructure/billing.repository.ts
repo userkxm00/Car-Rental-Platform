@@ -40,9 +40,7 @@ export type IssueInvoiceResult =
   | { outcome: 'STATE'; reason: string };
 
 export type VoidInvoiceResult =
-  | { outcome: 'VOIDED'; invoice: InvoiceRow }
-  | { outcome: 'NOT_FOUND' }
-  | { outcome: 'STATE' };
+  { outcome: 'VOIDED'; invoice: InvoiceRow } | { outcome: 'NOT_FOUND' } | { outcome: 'STATE' };
 
 /** 09-B07: reconciliation source plus the booking identity fields. */
 export interface BookingFinanceSource extends FinanceSource {
@@ -145,7 +143,10 @@ export class BillingRepository {
    * projection — read-only, tenant-scoped; totals parse here (strictly,
    * from the immutable snapshot) so the domain rule stays pure.
    */
-  async findFinanceSource(tenantId: string, bookingId: string): Promise<BookingFinanceSource | null> {
+  async findFinanceSource(
+    tenantId: string,
+    bookingId: string,
+  ): Promise<BookingFinanceSource | null> {
     const booking = await this.prisma.booking.findFirst({
       where: { id: bookingId, tenantId },
       select: {
@@ -163,6 +164,8 @@ export class BillingRepository {
         },
         depositHold: { select: { id: true, status: true, amountMinor: true } },
         invoices: { select: { id: true, status: true, totalMinor: true } },
+        refundRecords: { select: { id: true, status: true, amountMinor: true } },
+        financialAdjustments: { select: { id: true, kind: true, status: true, amountMinor: true } },
         ledgerTransactions: { select: { kind: true, sourceId: true } },
       },
     });
@@ -175,9 +178,15 @@ export class BillingRepository {
       bookingNumber: booking.bookingNumber,
       status: booking.status,
       currency: booking.currency,
-      snapshot: totals ? { totalMinor: totals.totalMinor, depositMinor: totals.depositMinor } : null,
+      snapshot: totals
+        ? { totalMinor: totals.totalMinor, depositMinor: totals.depositMinor }
+        : null,
       intent: intent
-        ? { status: intent.status, totalMinor: intent.totalMinor, depositMinor: intent.depositMinor }
+        ? {
+            status: intent.status,
+            totalMinor: intent.totalMinor,
+            depositMinor: intent.depositMinor,
+          }
         : null,
       records: (intent?.records ?? []).map((record) => ({
         id: record.id,
@@ -196,7 +205,21 @@ export class BillingRepository {
         status: invoice.status,
         totalMinor: invoice.totalMinor,
       })),
-      ledger: booking.ledgerTransactions.map((row) => ({ kind: row.kind, sourceId: row.sourceId ?? null })),
+      refunds: booking.refundRecords.map((refund) => ({
+        id: refund.id,
+        status: refund.status,
+        amountMinor: refund.amountMinor,
+      })),
+      adjustments: booking.financialAdjustments.map((adjustment) => ({
+        id: adjustment.id,
+        kind: adjustment.kind,
+        status: adjustment.status,
+        amountMinor: adjustment.amountMinor,
+      })),
+      ledger: booking.ledgerTransactions.map((row) => ({
+        kind: row.kind,
+        sourceId: row.sourceId ?? null,
+      })),
     };
   }
 

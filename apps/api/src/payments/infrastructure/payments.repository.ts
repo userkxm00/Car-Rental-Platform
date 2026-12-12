@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import type { DepositHold, PaymentIntent, PaymentRecord } from '@prisma/client';
+import type {
+  DepositHold,
+  FinancialAdjustment,
+  PaymentIntent,
+  PaymentRecord,
+  RefundRecord,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /**
@@ -155,12 +161,23 @@ export class PaymentsRepository {
       if (!intent) {
         return 'NOT_FOUND';
       }
+      // 09-C03/09-C04: the collectible cap is the snapshot total extended
+      // by applied adjustments (charges − credits), never just the base.
+      const adjustments = await tx.financialAdjustment.findMany({
+        where: { bookingId: intent.bookingId, status: 'APPLIED' },
+        select: { kind: true, amountMinor: true },
+      });
+      const netAdjustmentMinor = adjustments.reduce(
+        (sum, row) => sum + (row.kind === 'CHARGE' ? row.amountMinor : -row.amountMinor),
+        0,
+      );
+      const effectiveTotalMinor = Math.max(0, intent.totalMinor + netAdjustmentMinor);
       const aggregated = await tx.paymentRecord.aggregate({
         where: { intentId, status: 'CONFIRMED' },
         _sum: { amountMinor: true },
       });
       const paid = aggregated._sum.amountMinor ?? 0;
-      if (paid + record.amountMinor > intent.totalMinor) {
+      if (paid + record.amountMinor > effectiveTotalMinor) {
         return 'EXCEEDS';
       }
       await tx.paymentRecord.update({
@@ -168,7 +185,8 @@ export class PaymentsRepository {
         data: { status: 'CONFIRMED', confirmedById, confirmedAt: new Date() },
       });
       const newSum = paid + record.amountMinor;
-      const status = newSum <= 0 ? 'OPEN' : newSum >= intent.totalMinor ? 'SETTLED' : 'PARTIALLY_SETTLED';
+      const status =
+        newSum <= 0 ? 'OPEN' : newSum >= effectiveTotalMinor ? 'SETTLED' : 'PARTIALLY_SETTLED';
       await tx.paymentIntent.update({ where: { id: intent.id }, data: { status } });
       return 'OK';
     });
@@ -183,7 +201,10 @@ export class PaymentsRepository {
   }
 
   /** Recomputed financial state projection (09-A01/09-A04). */
-  async setIntentStatus(intentId: string, status: 'OPEN' | 'PARTIALLY_SETTLED' | 'SETTLED'): Promise<void> {
+  async setIntentStatus(
+    intentId: string,
+    status: 'OPEN' | 'PARTIALLY_SETTLED' | 'SETTLED',
+  ): Promise<void> {
     await this.prisma.paymentIntent.update({
       where: { id: intentId },
       data: { status },
@@ -214,5 +235,200 @@ export class PaymentsRepository {
       select: { amountMinor: true },
     });
     return rows.reduce((sum, row) => sum + row.amountMinor, 0);
+  }
+
+  // ── 09-C refunds ───────────────────────────────────────────────────────────
+
+  async createRefund(input: {
+    tenantId: string;
+    bookingId: string;
+    method: 'CASH' | 'BANK_TRANSFER' | 'OTHER_MANUAL';
+    reason: 'CANCELLATION' | 'OVERPAYMENT' | 'GOODWILL' | 'DAMAGE_DEPOSIT' | 'OTHER';
+    amountMinor: number;
+    reference: string | null;
+    note: string | null;
+    paymentRecordId: string | null;
+    recordedById: string | null;
+  }): Promise<RefundRecord> {
+    return this.prisma.refundRecord.create({ data: input });
+  }
+
+  async findRefund(tenantId: string, refundId: string): Promise<RefundRecord | null> {
+    return this.prisma.refundRecord.findFirst({ where: { id: refundId, tenantId } });
+  }
+
+  async listRefundsForBooking(tenantId: string, bookingId: string): Promise<RefundRecord[]> {
+    return this.prisma.refundRecord.findMany({
+      where: { bookingId, tenantId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /** Confirmed-payment and confirmed-refund sums — the refund ceiling pair (09-C01). */
+  async refundAmountsForBooking(
+    bookingId: string,
+  ): Promise<{ confirmedPaymentsMinor: number; confirmedRefundsMinor: number }> {
+    const [payments, refunds] = await Promise.all([
+      this.prisma.paymentRecord.aggregate({
+        _sum: { amountMinor: true },
+        where: { status: 'CONFIRMED', intent: { bookingId } },
+      }),
+      this.prisma.refundRecord.aggregate({
+        _sum: { amountMinor: true },
+        where: { bookingId, status: 'CONFIRMED' },
+      }),
+    ]);
+    return {
+      confirmedPaymentsMinor: payments._sum.amountMinor ?? 0,
+      confirmedRefundsMinor: refunds._sum.amountMinor ?? 0,
+    };
+  }
+
+  /**
+   * 09-C01 atomic confirmation gate: the received-money ceiling, the
+   * record flip and the sums are one transaction — concurrent refund
+   * confirmations can never pay out more than was received (docs/06).
+   */
+  async confirmRefundWithinReceived(
+    tenantId: string,
+    bookingId: string,
+    refundId: string,
+    confirmedById: string | null,
+  ): Promise<'OK' | 'NOT_FOUND' | 'STATE' | 'EXCEEDS'> {
+    return this.prisma.$transaction(async (tx) => {
+      const refund = await tx.refundRecord.findFirst({
+        where: { id: refundId, tenantId, bookingId },
+      });
+      if (!refund) {
+        return 'NOT_FOUND';
+      }
+      if (refund.status !== 'PENDING_CONFIRMATION') {
+        return 'STATE';
+      }
+      const payments = await tx.paymentRecord.aggregate({
+        _sum: { amountMinor: true },
+        where: { status: 'CONFIRMED', intent: { bookingId } },
+      });
+      const refunds = await tx.refundRecord.aggregate({
+        _sum: { amountMinor: true },
+        where: { bookingId, status: 'CONFIRMED' },
+      });
+      if ((refunds._sum.amountMinor ?? 0) + refund.amountMinor > (payments._sum.amountMinor ?? 0)) {
+        return 'EXCEEDS';
+      }
+      await tx.refundRecord.update({
+        where: { id: refund.id },
+        data: { status: 'CONFIRMED', confirmedById, confirmedAt: new Date() },
+      });
+      return 'OK';
+    });
+  }
+
+  /** 09-C01: void a pending refund (append-oriented; confirmed refunds never void). */
+  async voidRefund(refundId: string): Promise<RefundRecord> {
+    return this.prisma.refundRecord.update({
+      where: { id: refundId },
+      data: { status: 'VOIDED' },
+    });
+  }
+
+  /** 09-C01: the optional confirmed payment a refund links back to. */
+  async findConfirmedRecordForBooking(
+    tenantId: string,
+    bookingId: string,
+    recordId: string,
+  ): Promise<PaymentRecord | null> {
+    return this.prisma.paymentRecord.findFirst({
+      where: { id: recordId, tenantId, status: 'CONFIRMED', intent: { bookingId } },
+    });
+  }
+
+  // ── 09-C adjustments ───────────────────────────────────────────────────────
+
+  async createAdjustment(input: {
+    tenantId: string;
+    bookingId: string;
+    kind: 'CHARGE' | 'CREDIT';
+    reason:
+      'DAMAGE' | 'FUEL' | 'LATE_RETURN' | 'CLEANING' | 'CANCELLATION_FEE' | 'GOODWILL' | 'OTHER';
+    amountMinor: number;
+    note: string | null;
+    appliedById: string | null;
+  }): Promise<FinancialAdjustment> {
+    return this.prisma.financialAdjustment.create({ data: input });
+  }
+
+  async findAdjustment(
+    tenantId: string,
+    adjustmentId: string,
+  ): Promise<FinancialAdjustment | null> {
+    return this.prisma.financialAdjustment.findFirst({ where: { id: adjustmentId, tenantId } });
+  }
+
+  async listAdjustmentsForBooking(
+    tenantId: string,
+    bookingId: string,
+  ): Promise<FinancialAdjustment[]> {
+    return this.prisma.financialAdjustment.findMany({
+      where: { bookingId, tenantId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /** APPLIED-only charge/credit sums feeding the effective collectible total. */
+  async adjustmentTotalsForBooking(
+    bookingId: string,
+  ): Promise<{ chargesMinor: number; creditsMinor: number }> {
+    const rows = await this.prisma.financialAdjustment.findMany({
+      where: { bookingId, status: 'APPLIED' },
+      select: { kind: true, amountMinor: true },
+    });
+    return rows.reduce(
+      (sums, row) => {
+        if (row.kind === 'CHARGE') {
+          return { ...sums, chargesMinor: sums.chargesMinor + row.amountMinor };
+        }
+        return { ...sums, creditsMinor: sums.creditsMinor + row.amountMinor };
+      },
+      { chargesMinor: 0, creditsMinor: 0 },
+    );
+  }
+
+  /** 09-C04: void an applied adjustment (append-oriented; the row stays). */
+  async voidAdjustment(
+    adjustmentId: string,
+    voidedById: string | null,
+    at: Date,
+  ): Promise<FinancialAdjustment> {
+    return this.prisma.financialAdjustment.update({
+      where: { id: adjustmentId },
+      data: { status: 'VOIDED', voidedById, voidedAt: at },
+    });
+  }
+
+  /** 09-C: refund the held deposit to the customer (post-return window). */
+  async refundDepositHold(
+    holdId: string,
+    actorUserId: string | null,
+    note: string | null,
+    at: Date,
+  ): Promise<DepositHold> {
+    return this.prisma.depositHold.update({
+      where: { id: holdId },
+      data: { status: 'REFUNDED', releasedById: actorUserId, releasedAt: at, note },
+    });
+  }
+
+  /** 09-C03: forfeit the held deposit against settlement charges. */
+  async forfeitDepositHold(
+    holdId: string,
+    actorUserId: string | null,
+    note: string | null,
+    at: Date,
+  ): Promise<DepositHold> {
+    return this.prisma.depositHold.update({
+      where: { id: holdId },
+      data: { status: 'FORFEITED', releasedById: actorUserId, releasedAt: at, note },
+    });
   }
 }

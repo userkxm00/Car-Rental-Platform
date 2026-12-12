@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { parseBookingTotals } from '../../pricing/domain/booking-totals';
 import { isPaymentEligibleStatus } from '../../payments/domain/payment-rules';
+import { computeCancellationOutcome } from '../../payments/domain/refund-adjustment-rules';
 import { deriveFinanceReconciliation } from '../domain/billing.rules';
 import {
   BillingRepository,
@@ -61,9 +62,21 @@ export interface FinanceSummaryResponse {
   depositHold: { status: string; amountMinor: number } | null;
   records: { confirmed: number; pending: number; voided: number; confirmedTotalMinor: number };
   invoices: { issued: number; voided: number; activeTotalMinor: number | null };
+  /** 09-C: applied adjustments and the effective collectible they imply. */
+  adjustments: { chargesMinor: number; creditsMinor: number; applied: number };
+  effectiveTotalMinor: number | null;
+  /** 09-C refund movement (confirmed-only feeds the paid column). */
+  refunds: { confirmed: number; pending: number; voided: number; confirmedTotalMinor: number };
+  /** 09-C02: derived cancellation-retention outcome (CANCELLED/NO_SHOW only). */
+  cancellation: {
+    refundDueMinor: number;
+    confirmedRefundMinor: number;
+    outstandingRefundMinor: number;
+  } | null;
   checks: {
     snapshotPresent: boolean;
     intentMatchesRecords: boolean;
+    refundsWithinPayments: boolean;
     intentMatchesSnapshot: boolean;
     invoiceMatchesSnapshot: boolean;
     eventsComplete: boolean;
@@ -127,7 +140,10 @@ export class BillingService {
     );
   }
 
-  async getBookingLedgerForCustomer(userId: string, bookingId: string): Promise<LedgerEntryResponse[]> {
+  async getBookingLedgerForCustomer(
+    userId: string,
+    bookingId: string,
+  ): Promise<LedgerEntryResponse[]> {
     const context = this.requireContext(
       await this.repository.findBookingFinanceContextForCustomer(userId, bookingId),
     );
@@ -137,7 +153,10 @@ export class BillingService {
   // ── 09-B07 reconciliation view ─────────────────────────────────────────────
 
   /** Staff/finance reconciliation: projections + drift checks, read-only. */
-  async getBookingFinanceSummary(tenantId: string, bookingId: string): Promise<FinanceSummaryResponse> {
+  async getBookingFinanceSummary(
+    tenantId: string,
+    bookingId: string,
+  ): Promise<FinanceSummaryResponse> {
     const source = await this.repository.findFinanceSource(tenantId, bookingId);
     if (!source) {
       throw new NotFoundException({
@@ -149,7 +168,10 @@ export class BillingService {
     const paidMinor = source.records
       .filter((record) => record.status === 'CONFIRMED')
       .reduce((sum, record) => sum + record.amountMinor, 0);
-    const count = (status: string) => source.records.filter((record) => record.status === status).length;
+    const count = (status: string) =>
+      source.records.filter((record) => record.status === status).length;
+    const countRefunds = (status: string) =>
+      source.refunds.filter((refund) => refund.status === status).length;
     const activeInvoice = source.invoices.find((invoice) => invoice.status === 'ISSUED') ?? null;
     return {
       bookingId,
@@ -163,7 +185,7 @@ export class BillingService {
             totalMinor: source.intent.totalMinor,
             depositMinor: source.intent.depositMinor,
             paidMinor,
-            outstandingMinor: source.intent.totalMinor - paidMinor,
+            outstandingMinor: Math.max(0, reconciliation.effectiveTotalMinor - paidMinor),
           }
         : null,
       depositHold: source.hold
@@ -180,9 +202,29 @@ export class BillingService {
         voided: source.invoices.filter((invoice) => invoice.status === 'VOIDED').length,
         activeTotalMinor: activeInvoice?.totalMinor ?? null,
       },
+      adjustments: {
+        chargesMinor: reconciliation.chargesMinor,
+        creditsMinor: reconciliation.creditsMinor,
+        applied: source.adjustments.filter((adjustment) => adjustment.status === 'APPLIED').length,
+      },
+      effectiveTotalMinor: source.intent === null ? null : reconciliation.effectiveTotalMinor,
+      refunds: {
+        confirmed: countRefunds('CONFIRMED'),
+        pending: countRefunds('PENDING_CONFIRMATION'),
+        voided: countRefunds('VOIDED'),
+        confirmedTotalMinor: reconciliation.refundedConfirmedMinor,
+      },
+      cancellation: computeCancellationOutcome({
+        bookingStatus: source.status,
+        confirmedPaymentsMinor: paidMinor,
+        chargesMinor: reconciliation.chargesMinor,
+        creditsMinor: reconciliation.creditsMinor,
+        confirmedRefundsMinor: reconciliation.refundedConfirmedMinor,
+      }),
       checks: {
         snapshotPresent: reconciliation.snapshotPresent,
         intentMatchesRecords: reconciliation.intentMatchesRecords,
+        refundsWithinPayments: reconciliation.refundsWithinPayments,
         intentMatchesSnapshot: reconciliation.intentMatchesSnapshot,
         invoiceMatchesSnapshot: reconciliation.invoiceMatchesSnapshot,
         eventsComplete: reconciliation.eventsComplete,
@@ -200,7 +242,10 @@ export class BillingService {
     );
   }
 
-  async getBookingInvoicesForCustomer(userId: string, bookingId: string): Promise<InvoiceResponse[]> {
+  async getBookingInvoicesForCustomer(
+    userId: string,
+    bookingId: string,
+  ): Promise<InvoiceResponse[]> {
     const context = this.requireContext(
       await this.repository.findBookingFinanceContextForCustomer(userId, bookingId),
     );
@@ -231,7 +276,13 @@ export class BillingService {
     };
     const items = [
       ...(totals.depositMinor > 0
-        ? [{ kind: 'DEPOSIT', description: 'Deposit on booking start', amountMinor: totals.depositMinor }]
+        ? [
+            {
+              kind: 'DEPOSIT',
+              description: 'Deposit on booking start',
+              amountMinor: totals.depositMinor,
+            },
+          ]
         : []),
       {
         kind: 'RENTAL',

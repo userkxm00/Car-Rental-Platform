@@ -20,10 +20,17 @@ export interface LedgerWrite {
     | 'DEPOSIT_HELD'
     | 'DEPOSIT_RELEASED'
     | 'INVOICE_ISSUED'
-    | 'INVOICE_VOIDED';
+    | 'INVOICE_VOIDED'
+    | 'REFUND_CONFIRMED'
+    | 'REFUND_VOIDED'
+    | 'DEPOSIT_REFUNDED'
+    | 'DEPOSIT_FORFEITED'
+    | 'ADJUSTMENT_APPLIED'
+    | 'ADJUSTMENT_VOIDED';
   currency: string;
   amountMinor: number;
-  sourceType: 'PAYMENT_RECORD' | 'DEPOSIT_HOLD' | 'INVOICE';
+  sourceType:
+    'PAYMENT_RECORD' | 'DEPOSIT_HOLD' | 'INVOICE' | 'REFUND_RECORD' | 'FINANCIAL_ADJUSTMENT';
   sourceId: string | null;
   description: string | null;
 }
@@ -134,6 +141,21 @@ export interface FinanceSourceInvoice {
   totalMinor: number;
 }
 
+/** 09-C refund records feeding the reconciliation source. */
+export interface FinanceSourceRefund {
+  id: string;
+  status: 'PENDING_CONFIRMATION' | 'CONFIRMED' | 'VOIDED';
+  amountMinor: number;
+}
+
+/** 09-C financial adjustments feeding the reconciliation source. */
+export interface FinanceSourceAdjustment {
+  id: string;
+  kind: 'CHARGE' | 'CREDIT';
+  status: 'APPLIED' | 'VOIDED';
+  amountMinor: number;
+}
+
 export interface FinanceSourceLedgerRow {
   kind: string;
   sourceId: string | null;
@@ -146,14 +168,25 @@ export interface FinanceSource {
   records: FinanceSourceRecord[];
   hold: FinanceSourceHold | null;
   invoices: FinanceSourceInvoice[];
+  refunds: FinanceSourceRefund[];
+  adjustments: FinanceSourceAdjustment[];
   ledger: FinanceSourceLedgerRow[];
 }
 
 export interface FinanceReconciliation {
   currency: string;
   snapshotPresent: boolean;
-  /** paid = Σ CONFIRMED records; outstanding = total − paid; within [0, total]. */
+  /** Σ APPLIED charges / credits (09-C) — drive the effective collectible. */
+  chargesMinor: number;
+  creditsMinor: number;
+  /** max(0, intentTotal + charges − credits) — what the booking may actually collect. */
+  effectiveTotalMinor: number;
+  /** Σ CONFIRMED refunds (09-C). */
+  refundedConfirmedMinor: number;
+  /** paid = Σ CONFIRMED records; the intent derives against the effective total. */
   intentMatchesRecords: boolean;
+  /** Σ CONFIRMED refunds never exceeds Σ CONFIRMED payments (09-C cap). */
+  refundsWithinPayments: boolean;
   /** Intent (when created) carries the immutable snapshot totals. */
   intentMatchesSnapshot: boolean;
   /** The active (ISSUED) invoice, when one exists, totals the snapshot. */
@@ -169,9 +202,26 @@ const countRowsFor = (ledger: FinanceSourceLedgerRow[], kind: string, sourceId: 
 export function deriveFinanceReconciliation(source: FinanceSource): FinanceReconciliation {
   const snapshotPresent = source.snapshot !== null;
 
+  // 09-C: the effective collectible shifts with APPLIED adjustments — the
+  // reconciliation mirrors the same projection the payment summary exposes.
+  const applied = source.adjustments.filter((adjustment) => adjustment.status === 'APPLIED');
+  const chargesMinor = applied
+    .filter((adjustment) => adjustment.kind === 'CHARGE')
+    .reduce((sum, adjustment) => sum + adjustment.amountMinor, 0);
+  const creditsMinor = applied
+    .filter((adjustment) => adjustment.kind === 'CREDIT')
+    .reduce((sum, adjustment) => sum + adjustment.amountMinor, 0);
+  const refundedConfirmedMinor = source.refunds
+    .filter((refund) => refund.status === 'CONFIRMED')
+    .reduce((sum, refund) => sum + refund.amountMinor, 0);
+
   const paidMinor = source.records
     .filter((record) => record.status === 'CONFIRMED')
     .reduce((sum, record) => sum + record.amountMinor, 0);
+  const effectiveTotalMinor = Math.max(
+    0,
+    (source.intent?.totalMinor ?? 0) + chargesMinor - creditsMinor,
+  );
   const pendingOrVoidOnly = source.records.every(
     (record) => record.status === 'PENDING_CONFIRMATION' || record.status === 'VOIDED',
   );
@@ -180,15 +230,17 @@ export function deriveFinanceReconciliation(source: FinanceSource): FinanceRecon
       ? null
       : paidMinor === 0
         ? 'OPEN'
-        : paidMinor < source.intent.totalMinor
+        : paidMinor < effectiveTotalMinor
           ? 'PARTIALLY_SETTLED'
           : 'SETTLED';
   const intentMatchesRecords =
     source.intent === null
       ? pendingOrVoidOnly
       : paidMinor >= 0 &&
-        paidMinor <= source.intent.totalMinor &&
+        paidMinor <= effectiveTotalMinor &&
         source.intent.status === expectedIntentStatus;
+
+  const refundsWithinPayments = refundedConfirmedMinor <= paidMinor;
 
   const snapshot = source.snapshot;
   const intentMatchesSnapshot =
@@ -199,7 +251,8 @@ export function deriveFinanceReconciliation(source: FinanceSource): FinanceRecon
 
   const activeInvoice = source.invoices.find((invoice) => invoice.status === 'ISSUED') ?? null;
   const invoiceMatchesSnapshot =
-    activeInvoice === null || (snapshot !== null && activeInvoice.totalMinor === snapshot.totalMinor);
+    activeInvoice === null ||
+    (snapshot !== null && activeInvoice.totalMinor === snapshot.totalMinor);
 
   const recordEvents = source.records.every((record) => {
     if (record.status === 'CONFIRMED') {
@@ -213,18 +266,32 @@ export function deriveFinanceReconciliation(source: FinanceSource): FinanceRecon
       countRowsFor(source.ledger, 'PAYMENT_VOIDED', record.id) === 0
     );
   });
-  // REFUNDED/FORFEITED hold outcomes are introduced by 09-C refund and
-  // damage-settlement flows and will publish their own ledger events;
-  // until then only HELD/RELEASED carries DEPOSIT_* rows (09-A).
+  // 09-C: every terminal hold outcome carries exactly its DEPOSIT_* row.
   const holdEvents =
     source.hold === null
-      ? source.ledger.every((row) => row.kind !== 'DEPOSIT_HELD' && row.kind !== 'DEPOSIT_RELEASED')
+      ? source.ledger.every(
+          (row) =>
+            row.kind !== 'DEPOSIT_HELD' &&
+            row.kind !== 'DEPOSIT_RELEASED' &&
+            row.kind !== 'DEPOSIT_REFUNDED' &&
+            row.kind !== 'DEPOSIT_FORFEITED',
+        )
       : countRowsFor(source.ledger, 'DEPOSIT_HELD', source.hold.id) === 1 &&
         (source.hold.status === 'RELEASED'
-          ? countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 1
-          : source.hold.status === 'HELD'
-            ? countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 0
-            : true);
+          ? countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 1 &&
+            countRowsFor(source.ledger, 'DEPOSIT_REFUNDED', source.hold.id) === 0 &&
+            countRowsFor(source.ledger, 'DEPOSIT_FORFEITED', source.hold.id) === 0
+          : source.hold.status === 'REFUNDED'
+            ? countRowsFor(source.ledger, 'DEPOSIT_REFUNDED', source.hold.id) === 1 &&
+              countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 0 &&
+              countRowsFor(source.ledger, 'DEPOSIT_FORFEITED', source.hold.id) === 0
+            : source.hold.status === 'FORFEITED'
+              ? countRowsFor(source.ledger, 'DEPOSIT_FORFEITED', source.hold.id) === 1 &&
+                countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 0 &&
+                countRowsFor(source.ledger, 'DEPOSIT_REFUNDED', source.hold.id) === 0
+              : countRowsFor(source.ledger, 'DEPOSIT_RELEASED', source.hold.id) === 0 &&
+                countRowsFor(source.ledger, 'DEPOSIT_REFUNDED', source.hold.id) === 0 &&
+                countRowsFor(source.ledger, 'DEPOSIT_FORFEITED', source.hold.id) === 0);
   const invoiceEvents = source.invoices.every((invoice) =>
     invoice.status === 'ISSUED'
       ? countRowsFor(source.ledger, 'INVOICE_ISSUED', invoice.id) === 1 &&
@@ -232,18 +299,56 @@ export function deriveFinanceReconciliation(source: FinanceSource): FinanceRecon
       : countRowsFor(source.ledger, 'INVOICE_ISSUED', invoice.id) === 1 &&
         countRowsFor(source.ledger, 'INVOICE_VOIDED', invoice.id) === 1,
   );
-  const eventsComplete = recordEvents && holdEvents && invoiceEvents;
+  // 09-C: refund and adjustment rows carry exactly their status events.
+  const refundEvents = source.refunds.every((refund) => {
+    if (refund.status === 'CONFIRMED') {
+      return (
+        countRowsFor(source.ledger, 'REFUND_CONFIRMED', refund.id) === 1 &&
+        countRowsFor(source.ledger, 'REFUND_VOIDED', refund.id) === 0
+      );
+    }
+    if (refund.status === 'VOIDED') {
+      return (
+        countRowsFor(source.ledger, 'REFUND_VOIDED', refund.id) === 1 &&
+        countRowsFor(source.ledger, 'REFUND_CONFIRMED', refund.id) === 0
+      );
+    }
+    return (
+      countRowsFor(source.ledger, 'REFUND_CONFIRMED', refund.id) === 0 &&
+      countRowsFor(source.ledger, 'REFUND_VOIDED', refund.id) === 0
+    );
+  });
+  const adjustmentEvents = source.adjustments.every((adjustment) => {
+    if (adjustment.status === 'APPLIED') {
+      return (
+        countRowsFor(source.ledger, 'ADJUSTMENT_APPLIED', adjustment.id) === 1 &&
+        countRowsFor(source.ledger, 'ADJUSTMENT_VOIDED', adjustment.id) === 0
+      );
+    }
+    return (
+      countRowsFor(source.ledger, 'ADJUSTMENT_APPLIED', adjustment.id) === 1 &&
+      countRowsFor(source.ledger, 'ADJUSTMENT_VOIDED', adjustment.id) === 1
+    );
+  });
+  const eventsComplete =
+    recordEvents && holdEvents && invoiceEvents && refundEvents && adjustmentEvents;
 
   return {
     currency: source.currency,
     snapshotPresent,
+    chargesMinor,
+    creditsMinor,
+    effectiveTotalMinor,
+    refundedConfirmedMinor,
     intentMatchesRecords,
+    refundsWithinPayments,
     intentMatchesSnapshot,
     invoiceMatchesSnapshot,
     eventsComplete,
     reconciled:
       snapshotPresent &&
       intentMatchesRecords &&
+      refundsWithinPayments &&
       intentMatchesSnapshot &&
       invoiceMatchesSnapshot &&
       eventsComplete,

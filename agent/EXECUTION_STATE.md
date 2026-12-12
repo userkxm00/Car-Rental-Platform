@@ -6,18 +6,18 @@ This file is the persistent checkpoint for autonomous implementation.
 
 - Overall: `IN_PROGRESS`
 - Current phase: `PHASE-09` (Payments & Billing)
-- Current workstream: `09-C Refunds / Financial Adjustments` — recon starting
-- Current task: `09-C01` (refund model) — spec/deps analysis before first edit
-- Last completed task: `09-B07` (reconciliation view) — 09-B closed
-- Last completed workstream: `09-A Rental Payments` (intent · manual records · deposit lifecycle) + `09-B Financial Ledger / Invoices` (transaction model · invoices · immutable events · reconciliation)
+- Current workstream: `09-D Provider Boundary` (manual-first R1; online providers optional/R2, isolated adapters per docs/43) — recon next
+- Current task: `09-D01` — spec/deps analysis before first edit
+- Last completed task: `09-C05` (approval boundary) — 09-C closed
+- Last completed workstream: `09-A Rental Payments` + `09-B Financial Ledger / Invoices` + `09-C Refunds / Financial Adjustments` (refund lifecycle · cancellation outcome · adjustments · approval boundary · deposit settlement)
 - Current attempt: `1`
-- Last validation (09-B): billing e2e 12/12 (JWKS 4174); full unit 644/644 (53 suites); full e2e 266/266 (32 suites); repo typecheck 0; eslint 0 on all touched TS files; live smoke `scripts/qa-09b-billing-smoke.cjs` 33/33 over HTTP; DBs at migration #27 with `ledger_transactions`/`invoices`/`invoice_items` registered — 2026-09-15
-- Last known good commit: `32b6fda` (feat(09-B07) reconciliation view) on `arena/01a05097-car-rental-platform` (pushed to origin)
-- Environment note: four sandbox resets so far (latest during 09-B: branch back to `e534d20`, node_modules/PostgreSQL/tokens wiped; origin kept `5161197`) — each recovered with the established recipe (`git fetch origin arena/…` + `git reset --mixed FETCH_HEAD` preserves the worktree, `npm install`, `local-pg start`, DB re-create + `migrate deploy`, `npm run db:generate`, config rebuild, dev-jwks + preview API restart). The Prisma CLI cannot reach binaries.prisma.sh from Node's TLS in this sandbox; migrations use the offline generator script + hand-written SQL per scripts/db-migrate-create.cjs — the canonical flow remains documented for networked machines.
+- Last validation (09-C): unit 674/674 (54 suites); e2e refunds-adjustments 7/7 (JWKS 4174) + regression payments 8/8, billing 12/12, quotes 8/8, availability 18/18; repo typecheck 0; eslint 0 on all touched TS files; live smoke `scripts/qa-09c-refunds-smoke.cjs` 36/36 over HTTP; DBs at migration #28 with `refund_records`/`financial_adjustments` registered — 2026-12-12
+- Last known good commit: `25572bd` (docs 09-B evidence) on `arena/01a05097-car-rental-platform` (pushed to origin); 09-C feature commit follows in this checkpoint
+- Environment note: five sandbox resets so far (latest during 09-B: branch back to `e534d20`, node_modules/PostgreSQL/tokens wiped; origin kept `5161197`) — each recovered with the established recipe (`git fetch origin arena/…` + `git reset --mixed FETCH_HEAD` preserves the worktree, `npm install`, `local-pg start`, DB re-create + `migrate deploy`, `npm run db:generate`, config rebuild, dev-jwks + preview API restart). The Prisma CLI cannot reach binaries.prisma.sh from Node's TLS in this sandbox; migrations use the offline generator script + hand-written SQL per scripts/db-migrate-create.cjs — the canonical flow remains documented for networked machines.
 - Known debt: pre-existing eslint errors in 3 unrelated spec files committed at `490f522` (`rate-plans.service.spec.ts`, `commercial.service.spec.ts`, `bookings.service.spec.ts`); not part of the PHASE-09 delta, kept for a dedicated lint sweep. (`quotes.service.spec.ts` cleaned in `b06d122`.)
 - Blocker: none
-- Next action: PHASE-09 / 09-C recon — read the refunds/adjustments spec (WBS 09-C, docs/43 payment strategy, docs/06 money rules) and the 09-A intent/record boundaries, then implement 09-C01 atomically (schema → domain → repository → service → controller → tests → evidence)
-- Last updated: 2026-09-15
+- Next action: PHASE-09 / 09-D recon — read the provider-boundary spec (WBS 09-D, docs/43 Algeria/Maghreb payment strategy) and decide the R1 manual-first surface closure (cash, bank-transfer reference, pay-at-agency, deposit, partial pay, staff confirmation already live) vs any remaining adapter scaffolding
+- Last updated: 2026-12-12
 
 ## Canonical execution model
 

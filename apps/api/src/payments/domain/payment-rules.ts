@@ -99,13 +99,26 @@ export function validatePaymentRecordInput(input: unknown): PaymentRecordInput |
     return null;
   }
   const amount = candidate.amountMinor;
-  if (typeof amount !== 'number' || !Number.isInteger(amount) || amount <= 0 || amount > MAX_MONEY_MINOR) {
+  if (
+    typeof amount !== 'number' ||
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    amount > MAX_MONEY_MINOR
+  ) {
     return null;
   }
-  if (candidate.reference !== undefined && candidate.reference !== null && typeof candidate.reference !== 'string') {
+  if (
+    candidate.reference !== undefined &&
+    candidate.reference !== null &&
+    typeof candidate.reference !== 'string'
+  ) {
     return null;
   }
-  if (candidate.note !== undefined && candidate.note !== null && typeof candidate.note !== 'string') {
+  if (
+    candidate.note !== undefined &&
+    candidate.note !== null &&
+    typeof candidate.note !== 'string'
+  ) {
     return null;
   }
   const reference =
@@ -154,6 +167,15 @@ export const PaymentsErrorCode = {
   PAYMENT_DEPOSIT_MISSING: 'PAYMENT_DEPOSIT_MISSING',
   PAYMENT_DEPOSIT_STATE: 'PAYMENT_DEPOSIT_STATE',
   PAYMENT_DEPOSIT_NOT_RELEASABLE: 'PAYMENT_DEPOSIT_NOT_RELEASABLE',
+  // 09-C
+  PAYMENT_REFUND_NOT_FOUND: 'PAYMENT_REFUND_NOT_FOUND',
+  PAYMENT_REFUND_INPUT_INVALID: 'PAYMENT_REFUND_INPUT_INVALID',
+  PAYMENT_REFUND_STATE: 'PAYMENT_REFUND_STATE',
+  PAYMENT_REFUND_EXCEEDS_RECEIVED: 'PAYMENT_REFUND_EXCEEDS_RECEIVED',
+  PAYMENT_ADJUSTMENT_NOT_FOUND: 'PAYMENT_ADJUSTMENT_NOT_FOUND',
+  PAYMENT_ADJUSTMENT_INPUT_INVALID: 'PAYMENT_ADJUSTMENT_INPUT_INVALID',
+  PAYMENT_ADJUSTMENT_STATE: 'PAYMENT_ADJUSTMENT_STATE',
+  PAYMENT_ADJUSTMENT_NOT_ELIGIBLE: 'PAYMENT_ADJUSTMENT_NOT_ELIGIBLE',
 } as const;
 
 export type PaymentsErrorCodeValue = (typeof PaymentsErrorCode)[keyof typeof PaymentsErrorCode];
